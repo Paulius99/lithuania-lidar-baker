@@ -1,0 +1,69 @@
+name: Bake Lithuania LiDAR (8-way Parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Priority tier"
+        required: false
+        default: "tier3_all_lithuania"
+        type: choice
+        options:
+          - tier1_major_cities
+          - tier2_all_towns_and_parks
+          - tier3_all_lithuania
+      max_run_minutes:
+        description: "Graceful stop time per job (minutes, keep <= 320)"
+        required: false
+        default: "310"
+        type: string
+  schedule:
+    # Auto-restart every 6 hours (each job flushes & exits gracefully at 310 min!)
+    - cron: "15 */6 * * *"
+
+concurrency:
+  group: lt-lidar-baker
+  cancel-in-progress: false
+
+jobs:
+  bake:
+    name: Shard ${{ matrix.shard }}/8
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+
+    steps:
+      - name: Checkout baker script
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run TLI1 shard baker (${{ matrix.shard }}/8)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          TOTAL_SHARDS: "8"
+        run: |
+          python bake_shard.py \
+            --repo-id JonassSp/tenai-lithuania-lidar \
+            --prefix tli_v1 \
+            --shard-index "${SHARD_INDEX}" \
+            --total-shards "${TOTAL_SHARDS}" \
+            --tier "${{ inputs.tier || 'tier3_all_lithuania' }}" \
+            --max-storage-gb 20.0 \
+            --commit-batch-size 15 \
+            --commit-max-minutes 15 \
+            --metadata-delay 2.5 \
+            --polite-delay 1.0 \
+            --max-run-minutes "${{ inputs.max_run_minutes || '310' }}"
