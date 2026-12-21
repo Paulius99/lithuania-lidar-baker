@@ -1,4 +1,4 @@
-name: Bake Lithuania LiDAR (8-way Parallel)
+name: Bake Lithuania LiDAR (20-way Parallel)
 
 on:
   workflow_dispatch:
@@ -27,14 +27,14 @@ concurrency:
 
 jobs:
   bake:
-    name: Shard ${{ matrix.shard }}/8
+    name: Shard ${{ matrix.shard }}/20
     runs-on: ubuntu-latest
     timeout-minutes: 345
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 20
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
 
     steps:
       - name: Checkout baker script
@@ -49,11 +49,11 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run TLI1 shard baker (${{ matrix.shard }}/8)
+      - name: Run TLI1 shard baker (${{ matrix.shard }}/20)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SHARD_INDEX: ${{ matrix.shard }}
-          TOTAL_SHARDS: "8"
+          TOTAL_SHARDS: "20"
         run: |
           python bake_shard.py \
             --repo-id JonassSp/tenai-lithuania-lidar \
