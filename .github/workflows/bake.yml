@@ -1,4 +1,4 @@
-name: Bake Lithuania LiDAR (20-way Turbo v5)
+name: Bake Lithuania LiDAR (20-way Ultra v6)
 
 on:
   workflow_dispatch:
@@ -49,7 +49,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run TLI1 v5 Turbo shard baker (${{ matrix.shard }}/20)
+      - name: Run TLI1 v6 Ultra shard baker (${{ matrix.shard }}/20)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SHARD_INDEX: ${{ matrix.shard }}
@@ -62,9 +62,11 @@ jobs:
             --total-shards "${TOTAL_SHARDS}" \
             --tier "${{ inputs.tier || 'tier3_all_lithuania' }}" \
             --max-storage-gb 20.0 \
-            --commit-batch-size 100 \
-            --commit-max-minutes 35 \
-            --metadata-delay 0.8 \
-            --polite-delay 0.25 \
+            --cpu-workers 3 \
+            --ram-budget-mb 1200 \
+            --commit-batch-size 80 \
+            --commit-max-minutes 28 \
+            --metadata-delay 1.0 \
+            --polite-delay 0.30 \
             --lzma-preset 1 \
             --max-run-minutes "${{ inputs.max_run_minutes || '340' }}"
