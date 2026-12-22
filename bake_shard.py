@@ -28,6 +28,7 @@ import concurrent.futures
 import io
 import json
 import lzma
+import multiprocessing
 import os
 import random
 import re
@@ -1088,6 +1089,18 @@ def _run_shard(args: argparse.Namespace) -> int:
         finally:
             flush_lock.release()
 
+    # Create ProcessPool with spawn BEFORE starting any background threads (100% immune to fork-with-threads deadlocks!)
+    shm_root = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
+    shm_dir = Path(tempfile.mkdtemp(prefix=f"tli_v6_s{shard_index}_", dir=str(shm_root)))
+    max_ram_budget = max(256 * 1024 * 1024, int(args.ram_budget_mb * 1024 * 1024))
+    in_flight_bytes = 0
+    proc_pool = concurrent.futures.ProcessPoolExecutor(
+        max_workers=n_workers,
+        mp_context=multiprocessing.get_context("spawn"),
+    )
+    # List of (future, budget_amt, kx, ky, sheet, label, t_dl_s, shm_path)
+    in_flight: list[tuple[concurrent.futures.Future, int, int, int, str, str, float, Path]] = []
+
     # Dedicated background HF uploader thread -> Geoportal TCP streams NEVER sit idle during HF uploads!
     uploader_stop = threading.Event()
 
@@ -1103,16 +1116,8 @@ def _run_shard(args: argparse.Namespace) -> int:
         uploader_thr = threading.Thread(target=_uploader_loop, name="hf-uploader", daemon=True)
         uploader_thr.start()
 
-    # RAM-disk staging directory (`/dev/shm` on Linux, tempdir fallback on macOS)
-    shm_root = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
-    shm_dir = Path(tempfile.mkdtemp(prefix=f"tli_v6_s{shard_index}_", dir=str(shm_root)))
-    byte_budget = _ByteBudget(max_bytes=int(args.ram_budget_mb * 1024 * 1024))
-    proc_pool = concurrent.futures.ProcessPoolExecutor(max_workers=n_workers)
-    # List of (future, budget_amt, kx, ky, sheet, label, t_dl_s, shm_path)
-    in_flight: list[tuple[concurrent.futures.Future, int, int, int, str, str, float, Path]] = []
-
     def _drain_done(retry_acc: list[tuple[int, int]], wait_all: bool = False) -> None:
-        nonlocal in_flight, baked_this_run, failed_this_run, bytes_this_run
+        nonlocal in_flight, in_flight_bytes, baked_this_run, failed_this_run, bytes_this_run
         if not in_flight:
             return
         keep = []
@@ -1124,7 +1129,7 @@ def _run_shard(args: argparse.Namespace) -> int:
                 except Exception as exc:
                     tli_bytes, st = None, {"error": f"{type(exc).__name__}: {exc}", "transient": True}
                 finally:
-                    byte_budget.release(b_amt)
+                    in_flight_bytes = max(0, in_flight_bytes - b_amt)
                     try:
                         sp.unlink(missing_ok=True)
                     except Exception:
@@ -1171,6 +1176,22 @@ def _run_shard(args: argparse.Namespace) -> int:
             else:
                 keep.append(item)
         in_flight = keep
+
+    def _wait_for_budget(needed_bytes: int, retry_acc: list[tuple[int, int]]) -> int:
+        """Deadlock-free main-thread backpressure: drains finished CPU futures until RAM/slot budget is free."""
+        nonlocal in_flight_bytes
+        amt = min(max(1, int(needed_bytes)), max_ram_budget)
+        max_queued = n_workers + 2
+        _drain_done(retry_acc, wait_all=False)
+        while in_flight and (len(in_flight) >= max_queued or (in_flight_bytes + amt) > max_ram_budget):
+            concurrent.futures.wait(
+                [it[0] for it in in_flight],
+                timeout=1.0,
+                return_when=concurrent.futures.FIRST_COMPLETED,
+            )
+            _drain_done(retry_acc, wait_all=False)
+        in_flight_bytes += amt
+        return amt
 
     def _should_stop() -> bool:
         if stop_event.is_set() or time.perf_counter() >= run_deadline:
@@ -1300,13 +1321,12 @@ def _run_shard(args: argparse.Namespace) -> int:
                                         cur.skip(lfn + lex)
 
                                     comp_sz = int(ent["comp_size"])
-                                    _drain_done(retry_later, wait_all=False)
-                                    b_amt = byte_budget.acquire(comp_sz)
+                                    b_amt = _wait_for_budget(comp_sz, retry_later)
                                     shm_path = shm_dir / f"{kx}_{ky}_{time.monotonic_ns()}.raw"
                                     try:
                                         cur.read_to_file(comp_sz, shm_path)
                                     except Exception:
-                                        byte_budget.release(b_amt)
+                                        in_flight_bytes = max(0, in_flight_bytes - b_amt)
                                         try:
                                             shm_path.unlink(missing_ok=True)
                                         except Exception:
